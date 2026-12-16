@@ -1145,22 +1145,43 @@
       }
 
       try {
-        const pdfDoc = await PDFLib.PDFDocument.load(pdfTemplateBytes, { ignoreEncryption: true });
+        // Load with throwOnInvalidObject: false to handle official DODD PDF quirks
+        const pdfDoc = await PDFLib.PDFDocument.load(pdfTemplateBytes, {
+          ignoreEncryption: true,
+          throwOnInvalidObject: false
+        });
         const form = pdfDoc.getForm();
+        const helveticaFont = await pdfDoc.embedFont(PDFLib.StandardFonts.Helvetica);
 
+        // Ensure PDF viewers render updated field appearances reliably
+        try {
+          form.acroForm.dict.set(PDFLib.PDFName.of('NeedAppearances'), PDFLib.PDFBool.True);
+        } catch (e) {
+          console.warn('NeedAppearances warning:', e);
+        }
+
+        // Per-field safe setter & appearance updater (avoids crashing on /Sig or image push-buttons)
         const safeSetText = (fieldName, value) => {
           try {
             const field = form.getTextField(fieldName);
             field.setText(value ? String(value) : '');
+            try {
+              field.updateAppearances(helveticaFont);
+            } catch (appErr) {
+              console.warn(`Appearance update warning for "${fieldName}":`, appErr);
+            }
           } catch (e) {
-            // Silently ignore if field name differs slightly or is missing
+            console.warn(`Field "${fieldName}" skipped:`, e);
           }
         };
 
         // 1. Radio Group: Type of Service
         try {
           const rg = form.getRadioGroup('Homemaker/Personal Care');
-          rg.select(state.serviceType || 'Homemaker Personal Care');
+          const choice = state.serviceType === 'Participant Directed Homemaker Personal Care'
+            ? 'Participant Directed Homemaker Personal Care'
+            : 'Homemaker Personal Care';
+          rg.select(choice);
         } catch (e) {
           console.warn('Radio group select warning:', e);
         }
@@ -1208,14 +1229,8 @@
         safeSetText('P1.Signature block.Initials_2', state.pdInitials);
         safeSetText('Initials_2', state.pdInitials);
 
-        // Update field appearances safely
-        try {
-          form.updateFieldAppearances();
-        } catch (e) {
-          console.warn('updateFieldAppearances warning:', e);
-        }
-
-        const outBytes = await pdfDoc.save();
+        // ALWAYS save with updateFieldAppearances: false so /Sig & image buttons don't crash pdf-lib
+        const outBytes = await pdfDoc.save({ updateFieldAppearances: false });
         const blob = new Blob([outBytes], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         const safeMonth = (state.monthYear || 'Filled').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -1230,7 +1245,7 @@
         showToast('Official DODD PDF downloaded!', 'success');
       } catch (err) {
         console.error('PDF export error:', err);
-        showToast('Could not fill PDF. Make sure you uploaded the official DODD PDF.', 'error');
+        showToast('Could not fill PDF: ' + (err && err.message ? err.message : err), 'error');
       }
     }
 
@@ -1635,7 +1650,7 @@
         try {
           const buf = await file.arrayBuffer();
           // Verify valid PDF with pdf-lib
-          await PDFLib.PDFDocument.load(buf, { ignoreEncryption: true });
+          await PDFLib.PDFDocument.load(buf, { ignoreEncryption: true, throwOnInvalidObject: false });
           await savePdfToIDB(buf);
           pdfTemplateBytes = new Uint8Array(buf);
           pdfSource = 'upload';
@@ -1763,7 +1778,7 @@
         const res = await fetch('./Homemaker_Personal_Care_and_PDHPC.pdf');
         if (res.ok) {
           const buf = await res.arrayBuffer();
-          await PDFLib.PDFDocument.load(buf, { ignoreEncryption: true });
+          await PDFLib.PDFDocument.load(buf, { ignoreEncryption: true, throwOnInvalidObject: false });
           pdfTemplateBytes = new Uint8Array(buf);
           pdfSource = 'auto';
         }
